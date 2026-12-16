@@ -80,3 +80,11 @@ python -m venv .venv
 | `tools/` | Probing and reverse-engineering scripts, plus tests (`test_history.py`, `test_poll.py`, `selftest.py`). `monitor.py` logs the dongle's traffic live; `icon_preview.py` renders every icon state |
 | `extras/` | An earlier battery-pill icon design, kept for reference only (see the note at its top) |
 | `docs/screenshots/` | The images above |
+
+## Support
+
+If this saved you time, you can [buy me a coffee](https://www.patreon.com/Moodisaeed/posts/buy-me-coffee-177606544). It's a one-time tip on Patreon, no subscription.
+
+[![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-Patreon-6B4F3A?style=for-the-badge&logo=patreon&logoColor=white)](https://www.patreon.com/Moodisaeed/posts/buy-me-coffee-177606544)
+
+*This is an independent project. It is not affiliated with, endorsed by or sponsored by AULA. "AULA" is a trademark of its respective owner.*
