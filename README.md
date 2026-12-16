@@ -1,6 +1,8 @@
 # AULA F75 Battery Percentage Tool
 
-Shows the AULA F75's battery percentage in the Windows taskbar tray when the keyboard is connected through its 2.4 GHz dongle (USB `3554:FA09`, "2.4G Wireless Receiver"). AULA's own software doesn't show it, and Windows only does over Bluetooth.
+A small, free Windows app that shows your **AULA F75** wireless mechanical keyboard's **battery percentage in the taskbar system tray** when it's connected through its **2.4 GHz USB dongle** (the "2.4G Wireless Receiver", USB ID `3554:FA09`). AULA's own driver software doesn't show the battery level, and Windows only shows it over Bluetooth, so in 2.4G mode there is otherwise no way to see it on screen.
+
+It also shows when the keyboard is charging, estimates how many days of battery are left, and warns you at 20% and 10%. Works on Windows 10 and Windows 11.
 
 | Tray | Tooltip | Right-click menu |
 |---|---|---|
@@ -36,6 +38,29 @@ Windows only. Made for the AULA F75 with its 2.4 GHz dongle.
 - **Time left:** the tooltip and menu show an estimate such as `~18 days left`, based on how fast your battery actually drains (sleep and switched-off time included). It appears once the battery has dropped at least 3% over at least 6 hours off the charger. Until then it says *still learning your usage*. After a recharge, the previous run's rate is used until the new run has enough data.
 - **History:** every change in level or charging state is added to `history.csv` (time, percent, charging). Open it from the tray menu with *Open battery history*.
 - **Quit:** right-click the icon and choose Quit.
+
+## FAQ
+
+**How do I check my AULA F75 battery level on Windows?**
+Run this app. The battery percentage appears as a number in the taskbar tray, and hovering over it shows the level, the estimated time left and when it last updated. On the keyboard itself, **Fn + B** briefly lights the number keys to show the level.
+
+**Why don't AULA's software and Windows show the battery?**
+AULA's driver (the "AULA F75" app) has a battery display, but it's switched off for the F75 and never reads the keyboard's battery. Windows shows battery levels only for Bluetooth devices, under *Settings → Bluetooth & devices*. Over the 2.4G dongle, Windows doesn't see a battery at all.
+
+**Does it work in Bluetooth or wired mode?**
+It's for 2.4G mode. In Bluetooth mode, Windows already shows the battery in *Settings → Bluetooth & devices*. In wired mode the keyboard is charging; the app keeps showing the last 2.4G reading, greyed out.
+
+**Will it drain the keyboard's battery or stop it sleeping?**
+No. While the keyboard is awake, the app asks for the battery level once every 5 minutes; typing a single sentence sends more radio traffic than that. It never wakes a sleeping keyboard and stops asking while the keyboard sleeps.
+
+**Does it change any keyboard settings?**
+No. It only reads the battery level and connection status. It never writes settings or firmware.
+
+**Does it work with other AULA keyboards?**
+It's tested only with the AULA F75. Other keyboards that use the same 2.4G receiver (USB ID `3554:FA09`) may work, but that's untested. You can check your receiver's ID in Device Manager under the receiver's *Hardware Ids*.
+
+**How do I stop it starting with Windows, or remove it?**
+Right-click the tray icon and untick *Start with Windows*, then choose *Quit*, and delete the exe and its folder.
 
 ## How it gets the battery
 
@@ -82,6 +107,7 @@ python -m venv .venv
 | `tools/` | Probing and reverse-engineering scripts, plus tests (`test_history.py`, `test_poll.py`, `selftest.py`). `monitor.py` logs the dongle's traffic live; `icon_preview.py` renders every icon state |
 | `extras/` | An earlier battery-pill icon design, kept for reference only (see the note at its top) |
 | `docs/screenshots/` | The images above |
+| `docs/social-preview.png` | The link-preview image for sharing the repo (made by `tools/social_preview.py`) |
 
 ## Support
 
