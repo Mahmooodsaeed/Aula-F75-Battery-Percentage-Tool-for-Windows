@@ -1,0 +1,11 @@
+# App
+hidapi==0.16.0
+pystray==0.19.5
+pillow==13.0.0
+
+# Building the .exe (rebuild.ps1)
+pyinstaller==6.22.3
+
+# Reverse-engineering scripts in tools/ (disassembling AULA's driver)
+pefile==2024.8.26
+capstone==5.0.9
