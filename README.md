@@ -16,6 +16,8 @@ Every icon state (charging, normal, low, critical, keyboard asleep, no reading),
 2. Put it in a folder of its own. It saves `state.json` and `history.csv` next to itself.
 3. Run it. On first run it adds itself to *Start with Windows*; you can turn that off from the tray menu.
 
+The exe isn't code-signed, so the first time you run it Windows SmartScreen may show *Windows protected your PC*. Click **More info**, then **Run anyway**. Some antivirus tools also flag apps packaged with PyInstaller, as this one is. If you'd rather not trust a downloaded exe, [build it from source](#build-from-source) instead.
+
 Windows only. Made for the AULA F75 with its 2.4 GHz dongle.
 
 ## Features
@@ -86,5 +88,9 @@ python -m venv .venv
 If this saved you time, you can [buy me a coffee](https://www.patreon.com/Moodisaeed/posts/buy-me-coffee-177606544). It's a one-time tip on Patreon, no subscription.
 
 [![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-Patreon-6B4F3A?style=for-the-badge&logo=patreon&logoColor=white)](https://www.patreon.com/Moodisaeed/posts/buy-me-coffee-177606544)
+
+## License
+
+[MIT](LICENSE). Free to use, change and share.
 
 *This is an independent project. It is not affiliated with, endorsed by or sponsored by AULA. "AULA" is a trademark of its respective owner.*
