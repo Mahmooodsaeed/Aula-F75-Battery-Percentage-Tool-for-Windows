@@ -1,4 +1,4 @@
-# AULA F75 battery tray
+# AULA F75 Battery Percentage Tool
 
 Shows the AULA F75's battery percentage in the Windows taskbar tray when the keyboard is connected through its 2.4 GHz dongle (USB `3554:FA09`, "2.4G Wireless Receiver"). AULA's own software doesn't show it, and Windows only does over Bluetooth.
 
@@ -42,7 +42,7 @@ AULA's own driver (`OemDrv.exe`) never reads battery for this keyboard: `ShowPow
 ```
 [0x13, cmd, packets, index, len, data..., checksum]   checksum = sum(bytes 0..18) & 0xFF
 cmd 0x0A  (pushed by the dongle)
-   data 02 01 / 02 00      keyboard connected / disconnected
+   data 02 01 / 02 00      keyboard connected/disconnected
    data 05 PP FF           battery: PP = percent, FF & 0x10 = charging cable plugged in
 cmd 0x07  (request)  ->  data[0] = 1 if the keyboard is online (answered by the dongle)
 cmd 0x05  (request)  ->  device id 03 00 00 00 00 cd  (F75)
