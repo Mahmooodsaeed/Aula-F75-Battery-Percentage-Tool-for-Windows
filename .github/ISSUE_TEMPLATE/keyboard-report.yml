@@ -1,0 +1,59 @@
+name: Report a keyboard
+description: Tell us whether the app works with your keyboard (AULA F75 or another model on the same receiver).
+title: "[Keyboard] <model>: works / doesn't work"
+labels: ["keyboard report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping! Reports for keyboards other than the AULA F75 are especially useful: they let us mark them as tested in the README.
+  - type: input
+    id: model
+    attributes:
+      label: Keyboard model
+      description: The exact model, as on the box or the label underneath.
+      placeholder: "e.g. AULA F87 Pro"
+    validations:
+      required: true
+  - type: input
+    id: receiver
+    attributes:
+      label: Receiver hardware ID
+      description: |
+        Device Manager → find the 2.4G receiver (under *Human Interface Devices* or *Universal Serial Bus controllers*) → Properties → Details → *Hardware Ids*. Paste the first line.
+      placeholder: "USB\\VID_3554&PID_FA09&REV_..."
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: What does the tray icon show?
+      options:
+        - The correct battery level
+        - A level, but it looks wrong
+        - "Only ? (no reading)"
+        - The app doesn't start or crashes
+    validations:
+      required: true
+  - type: input
+    id: fnb
+    attributes:
+      label: Battery level on the keyboard itself
+      description: If your keyboard can show it (on the AULA F75, Fn + B lights the number keys), what does it show?
+      placeholder: "e.g. 8 of 10 keys lit"
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: "e.g. Windows 11 24H2"
+  - type: textarea
+    id: log
+    attributes:
+      label: Receiver log (optional, very helpful when it doesn't work)
+      description: |
+        If you built from source, run `.venv\Scripts\python.exe tools\monitor.py 120` for 2 minutes while you switch the keyboard off and on once, then paste the output.
+      render: text
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else

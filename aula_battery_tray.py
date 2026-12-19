@@ -34,6 +34,12 @@ MIN_DROP, MIN_HOURS = 3, 6   # need this much discharge data before estimating t
 ONLINE_EVERY = 60            # s between "is the keyboard connected?" checks (answered by the dongle)
 BATTERY_EVERY = 300          # s between battery queries while the keyboard is awake
 BATTERY_RETRY = 30           # s before re-asking when a battery query went unanswered
+RESEND_AFTER = 1.3           # s: a dozing keyboard often ignores the first request, so resend...
+ANSWER_DEADLINE = 4.0        # ...until this many s after the first one, then count it as missed
+# A keyboard that has never answered (another model on this receiver, e.g. Redragon K673) is asked less
+# and less often, so the requests don't keep waking it: after 3 misses spanning 5 minutes, wait
+# 5, 10, 20, 40 minutes, then hourly. Any answer, or a battery history from earlier runs, cancels this.
+BACKOFF_MISSES, BACKOFF_AFTER, BACKOFF_FIRST, BACKOFF_MAX = 3, 300, 300, 3600
 
 
 # ---------------------------------------------------------------- battery history
@@ -260,7 +266,13 @@ class Reader(threading.Thread):
         self.st, self.on_change = st, on_change
         self.stop = threading.Event()
         self.next_online = self.next_battery = 0.0
-        self.battery_asked = None
+        self.battery_asked = self.last_sent = None
+        self.ever_answered = bool(st.history)      # an F75 that answered in earlier runs is never backed off
+        self.misses, self.first_miss, self.backoffs = 0, 0.0, 0
+
+    def request_refresh(self):
+        """"Refresh now" in the menu: check the connection and ask for the battery straight away."""
+        self.next_online = self.next_battery = 0.0
 
     def open(self):
         for d in hid.enumerate(VID, PID):
@@ -282,6 +294,7 @@ class Reader(threading.Thread):
                 self.update(dongle=True)
                 self.next_online = self.next_battery = 0.0   # ask both straight away
                 self.battery_asked = None
+                self.misses, self.backoffs = 0, 0              # a replugged receiver starts over
                 while not self.stop.is_set():
                     self.poll(dev)
                     r = dev.read(20, 500)
@@ -300,16 +313,31 @@ class Reader(threading.Thread):
     def poll(self, dev):
         """The keyboard only pushes its battery when it links up, so ask for it while it's awake."""
         now = time.monotonic()
-        if self.battery_asked and now - self.battery_asked > 3:       # no answer: try again soon
-            self.battery_asked = None
-            self.next_battery = now + BATTERY_RETRY
+        if self.battery_asked:
+            if now - self.battery_asked >= ANSWER_DEADLINE:
+                self.missed(now)
+            elif now - self.last_sent >= RESEND_AFTER:                 # not answered yet: ask again
+                dev.write(packet(0x4A))
+                self.last_sent = now
         if now >= self.next_online:                                    # answered by the dongle itself
             dev.write(packet(0x07))
             self.next_online = now + ONLINE_EVERY
         if self.st.online and now >= self.next_battery and not self.battery_asked:
             dev.write(packet(0x4A))                                    # goes to the keyboard over the radio
-            self.battery_asked = now
+            self.battery_asked = self.last_sent = now
             self.next_battery = now + BATTERY_EVERY
+
+    def missed(self, now):
+        self.battery_asked = None
+        wait = BATTERY_RETRY
+        if not self.ever_answered:
+            if not self.misses:
+                self.first_miss = now
+            self.misses += 1
+            if self.misses >= BACKOFF_MISSES and now - self.first_miss >= BACKOFF_AFTER:
+                wait = min(BACKOFF_FIRST << min(self.backoffs, 4), BACKOFF_MAX)
+                self.backoffs += 1
+        self.next_battery = now + wait
 
     def handle(self, r):
         if len(r) < 8 or r[0] != 0x13:
@@ -317,20 +345,32 @@ class Reader(threading.Thread):
         cmd, n, data = r[1] & 0x7F, r[4] & 0x0F, r[5:5 + (r[4] & 0x0F)]
         if cmd == 0x07 and n >= 1:
             self.set_online(data[0] == 1)
-        elif cmd == 0x4A and n >= 2 and 0 <= data[0] <= 100:          # battery query reply
+        elif cmd == 0x4A and n >= 2:                                   # battery query reply
             self.battery_asked = None
-            self.update(online=True, percent=data[0], charging=bool(data[1] & 0x10), updated=datetime.now())
+            self.ever_answered, self.misses, self.backoffs = True, 0, 0
+            self.battery(data[0], data[1])
         elif cmd == 0x0A and n >= 2:
             kind = data[0]
             if kind == 0x02:
                 self.set_online(data[1] == 1)
-            elif kind == 0x05 and n >= 3 and 0 <= data[1] <= 100:
-                self.update(online=True, percent=data[1], charging=bool(data[2] & 0x10),
-                            updated=datetime.now())
+            elif kind == 0x05 and n >= 3:
+                self.battery(data[1], data[2])
+
+    def battery(self, level, flags):
+        """A reading: level 1..100 (0 is not a real reading), flags bit 0x10 = charging cable in."""
+        if not 1 <= level <= 100:
+            return
+        charging = bool(flags & 0x10)
+        percent = level
+        if charging and level < 100 and self.st.percent is not None:
+            # While charging, the keyboard's level can stay frozen where charging began (seen on an AULA
+            # F84 by BatteryHub), so keep the last on-battery level with the charging mark; show 100 when full.
+            percent = self.st.percent
+        self.update(online=True, percent=percent, charging=charging, updated=datetime.now())
 
     def set_online(self, online):
-        if online and not self.st.online:                              # just woke / reconnected
-            self.next_battery = time.monotonic() + 1
+        if online and not self.st.online and (self.ever_answered or not self.backoffs):
+            self.next_battery = time.monotonic() + 1                   # just woke / reconnected
         self.update(online=online)
 
     def update(self, **kw):
@@ -393,6 +433,7 @@ def main():
     icon.menu = pystray.Menu(
         status_item(0), status_item(1), status_item(2),
         pystray.Menu.SEPARATOR,
+        pystray.MenuItem("Refresh now", lambda _icon, _item: reader.request_refresh()),
         pystray.MenuItem("Open battery history", open_history,
                          enabled=lambda _: os.path.exists(HISTORY_FILE)),
         pystray.MenuItem("Start with Windows", toggle_autostart, checked=lambda _: autostart_enabled()),
