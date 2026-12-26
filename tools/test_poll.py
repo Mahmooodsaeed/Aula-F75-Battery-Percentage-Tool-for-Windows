@@ -10,7 +10,7 @@ app.time.monotonic = lambda: clock[0]
 
 class Dev:
     def __init__(self): self.sent = []
-    def write(self, p): self.sent.append(p[1])
+    def write(self, p): self.sent.append(p[1]); return len(p)
 
 
 def fresh(history=()):
@@ -49,8 +49,8 @@ assert d.sent[n:].count(0x4A) == 2, d.sent[n:]                 # first sent abov
 n = len(d.sent); tick(r, d, 29); assert 0x4A not in d.sent[n:]
 tick(r, d, 2); assert d.sent[-1] == 0x4A
 
-# --- charging: the level freezes, so keep the last on-battery level; 100 is shown
-reply(r, 0x4A, 0x55, 0x10); assert (st.percent, st.charging) == (97, True), (st.percent, st.charging)
+# --- charging: the level is shown as the keyboard reports it, with the charging mark
+reply(r, 0x4A, 0x62, 0x10); assert (st.percent, st.charging) == (98, True), (st.percent, st.charging)
 reply(r, 0x0A, 0x05, 0x64, 0x10); assert (st.percent, st.charging) == (100, True)
 reply(r, 0x0A, 0x05, 0x63, 0x01); assert (st.percent, st.charging) == (99, False)   # unplugged: real level
 reply(r, 0x4A, 0x00, 0x01); assert st.percent == 99            # 0 is not a real reading
@@ -64,6 +64,11 @@ reply(r, 0x0A, 0x02, 0x01); tick(r, d, 1.1); assert d.sent[-1] == 0x4A
 # --- "Refresh now" asks at once
 reply(r, 0x4A, 0x63, 0x01); n = len(d.sent)
 r.request_refresh(); r.poll(d); assert d.sent[n:] == [0x07, 0x4A], d.sent[n:]
+
+# --- a pushed reading settles a pending request (no resend), but doesn't count as answering requests
+st, r, d = fresh(); reply(r, 0x07, 1); tick(r, d, 1.1); assert d.sent[-1] == 0x4A
+n = len(d.sent); reply(r, 0x0A, 0x05, 80, 0x01); tick(r, d, 5)
+assert st.percent == 80 and 0x4A not in d.sent[n:] and not r.ever_answered, (d.sent[n:], r.ever_answered)
 
 # --- a keyboard that never answers is backed off: 5, 10, 20, 40, 60, 60 minutes
 st, r, d = fresh(); reply(r, 0x07, 1)

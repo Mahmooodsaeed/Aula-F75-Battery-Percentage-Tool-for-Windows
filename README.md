@@ -46,7 +46,7 @@ The tray tooltip and notifications say "AULA F75" whatever the model. To check y
 
 - **Icon:** the battery % as a number.
   - **White**: normal (black on a light taskbar).
-  - **Green with a bar on top**: charging. While charging, the keyboard's own reading can stay frozen where charging began, so the icon keeps the last on-battery level until the keyboard reports 100%.
+  - **Green with a bar on top**: charging. The number is what the keyboard reports; some keyboards keep reporting the level at which charging began until you unplug them.
   - **Amber**: 20% and below.
   - **Red**: 10% and below.
   - **Grey**: the keyboard is off or asleep, and it shows the last reading.
@@ -108,7 +108,7 @@ The keyboard pushes its battery only when it links up to the dongle: switching i
 - A dozing keyboard often ignores the first request, so an unanswered request is resent every 1.3 seconds for up to 4 seconds. If it's still unanswered, the app tries again 30 seconds later.
 - A keyboard on this receiver that has never answered (a model that doesn't support the command) is asked less and less often: after 5 minutes of misses, every 5, 10, 20 and 40 minutes, then hourly. A keyboard that has answered before is never backed off.
 
-Because it asks the dongle first, the app never sends a radio request to a sleeping keyboard, so it can't wake it. The intervals are constants at the top of `aula_battery_tray.py`. [BatteryHub](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor)'s AULA driver independently uses the same `0x4A` command; the resend timing, the charging rule and the compatibility list above draw on its findings.
+Because it asks the dongle first, the app never sends a radio request to a sleeping keyboard, so it can't wake it. The intervals are constants at the top of `aula_battery_tray.py`. [BatteryHub](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor)'s AULA driver independently uses the same `0x4A` command; the resend timing and the compatibility list above draw on its findings.
 
 ## Privacy
 
@@ -138,7 +138,7 @@ python -m venv .venv
 | `aula_battery_tray.py` | The whole app: dongle reader, battery polling, history and time-left estimate, tray icon and menu |
 | `rebuild.ps1` | Stop, rebuild and restart the exe |
 | `requirements.txt` | Python packages: app, build, and the reverse-engineering tools |
-| `tools/` | Probing and reverse-engineering scripts, plus tests (`test_history.py`, `test_poll.py`, `selftest.py`). `monitor.py` logs the dongle's traffic live; `icon_preview.py` renders every icon state |
+| `tools/` | Probing and reverse-engineering scripts, plus tests (`test_history.py`, `test_poll.py`, `test_robustness.py`, `selftest.py`). `monitor.py` logs the dongle's traffic live; `icon_preview.py` renders every icon state |
 | `extras/` | An earlier battery-pill icon design, kept for reference only (see the note at its top) |
 | `docs/screenshots/` | The images above |
 | `PRIVACY.md` | What the app reads and writes (no network access) |

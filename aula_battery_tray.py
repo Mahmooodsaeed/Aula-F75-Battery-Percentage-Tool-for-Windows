@@ -10,12 +10,13 @@ How it works (reverse-engineered from AULA's OemDrv.exe and the dongle's traffic
   * Request cmd 0x07 returns data[0] = 1 if the keyboard is online (answered by the dongle).
   * Request cmd 0x4A (AULA's driver calls it "GetOnBoard") is relayed to the keyboard and returns
         pp ff  -> battery percent and the same flag byte; no answer while the keyboard is off or asleep.
+  * Frames with a wrong checksum are ignored, except MCHOSE's battery replies, which carry 0 there.
 The keyboard pushes its battery only when it links up (switch on, wired -> 2.4G), not on wake or as it
 drains, so the app asks with 0x4A every 5 minutes while the keyboard is awake, and right after it wakes.
 The last reading is kept in state.json.
 Every change is logged to history.csv; the drain rate from it gives the "time left" estimate.
 """
-import csv, json, os, sys, threading, time, winreg
+import csv, ctypes, json, os, subprocess, sys, threading, time, winreg
 from datetime import datetime
 
 import hid
@@ -31,6 +32,7 @@ BASE_DIR = os.path.dirname(sys.executable if getattr(sys, "frozen", False) else 
 STATE_FILE = os.path.join(BASE_DIR, "state.json")
 HISTORY_FILE = os.path.join(BASE_DIR, "history.csv")
 MIN_DROP, MIN_HOURS = 3, 6   # need this much discharge data before estimating time left
+RECHARGE_JUMP = 5            # a rise this big off the charger = recharged where the app couldn't see it
 ONLINE_EVERY = 60            # s between "is the keyboard connected?" checks (answered by the dongle)
 BATTERY_EVERY = 300          # s between battery queries while the keyboard is awake
 BATTERY_RETRY = 30           # s before re-asking when a battery query went unanswered
@@ -43,27 +45,39 @@ BACKOFF_MISSES, BACKOFF_AFTER, BACKOFF_FIRST, BACKOFF_MAX = 3, 300, 300, 3600
 
 
 # ---------------------------------------------------------------- battery history
+def valid_percent(p):
+    return isinstance(p, int) and not isinstance(p, bool) and 1 <= p <= 100
+
+
+def parse_time(text):
+    """ISO time -> local time without a zone, so every time in the app can be compared with every other."""
+    t = datetime.fromisoformat(text)
+    return t.astimezone().replace(tzinfo=None) if t.tzinfo else t
+
+
 def load_history():
     rows = []
     try:
-        with open(HISTORY_FILE, newline="", encoding="utf-8") as f:
+        with open(HISTORY_FILE, newline="", encoding="utf-8", errors="replace") as f:
             for r in csv.reader(f):
                 try:
-                    rows.append((datetime.fromisoformat(r[0]), int(r[1]), r[2] == "1"))
-                except (ValueError, IndexError):
-                    pass   # header or damaged line
-    except OSError:
+                    row = (parse_time(r[0]), int(r[1]), r[2] == "1")
+                except (ValueError, IndexError, OverflowError, OSError):
+                    continue   # header or damaged line
+                if valid_percent(row[1]):
+                    rows.append(row)
+    except (OSError, csv.Error):
         pass
     return rows
 
 
-def append_history(row):
+def append_history(rows):
     new = not os.path.exists(HISTORY_FILE)
     with open(HISTORY_FILE, "a", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         if new:
             w.writerow(["time", "percent", "charging"])
-        w.writerow([row[0].isoformat(timespec="seconds"), row[1], int(row[2])])
+        w.writerows([t.isoformat(timespec="seconds"), p, int(charging)] for t, p, charging in rows)
 
 
 def discharge_rate(history):
@@ -76,6 +90,9 @@ def discharge_rate(history):
                 runs.append(cur)
             cur = []
         else:
+            if cur and p - cur[-1][1] >= RECHARGE_JUMP:   # charged while off, wired or on Bluetooth
+                runs.append(cur)
+                cur = []
             cur.append((t, p))
     if cur:
         runs.append(cur)
@@ -111,16 +128,20 @@ class State:
         self.updated = None       # datetime of last battery message
         self.online = False       # keyboard currently linked to dongle
         self.dongle = False       # dongle plugged in
-        self.autostart_init = False
+        self.unsaved = []         # history rows not written yet (the file is locked, e.g. open in Excel)
         try:
             with open(STATE_FILE, encoding="utf-8") as f:
                 d = json.load(f)
-            self.percent = d.get("percent")
-            self.charging = bool(d.get("charging"))
-            self.updated = datetime.fromisoformat(d["updated"]) if d.get("updated") else None
-            self.autostart_init = bool(d.get("autostart_init"))
-        except (OSError, ValueError, KeyError):
-            pass
+        except (OSError, ValueError):
+            d = None
+        if isinstance(d, dict):   # check each field on its own, so one bad value doesn't lose the others
+            if valid_percent(d.get("percent")):
+                self.percent = d["percent"]
+            self.charging = d.get("charging") is True
+            try:
+                self.updated = parse_time(d["updated"])
+            except (KeyError, TypeError, ValueError, OverflowError, OSError):
+                pass
         self.history = load_history()
         if not self.history and self.percent is not None and self.updated:
             self.record(self.percent, self.charging, self.updated)   # seed with the last saved reading
@@ -129,24 +150,37 @@ class State:
     def record(self, percent, charging, when):
         """Log a battery reading if it differs from the previous one (the keyboard repeats it on every wake)."""
         last = self.history[-1] if self.history else None
-        if last and last[1] == percent and last[2] == charging:
-            return
-        row = (when, percent, charging)
-        self.history.append(row)
-        try:
-            append_history(row)
-        except OSError:
-            pass
-        self.rate = discharge_rate(self.history)
+        if not last or (last[1], last[2]) != (percent, charging):
+            row = (when, percent, charging)
+            self.history.append(row)
+            self.unsaved.append(row)
+            self.rate = discharge_rate(self.history)
+        if self.unsaved:          # if the file is locked they stay queued for the next battery reading
+            try:
+                append_history(self.unsaved)
+                self.unsaved = []
+            except OSError:
+                pass
 
     def save(self):
+        """Write state.json through a temporary file, so a crash or power cut can't leave it half-written.
+        Returns whether it was saved."""
+        tmp = STATE_FILE + ".tmp"
         try:
-            with open(STATE_FILE, "w", encoding="utf-8") as f:
+            with open(tmp, "w", encoding="utf-8") as f:
                 json.dump({"percent": self.percent, "charging": self.charging,
                            "updated": self.updated.isoformat(timespec="seconds") if self.updated else None,
-                           "autostart_init": self.autostart_init}, f, indent=2)
+                           "autostart_init": True}, f, indent=2)   # v1.1.0 and older need this
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, STATE_FILE)
+            return True
         except OSError:
-            pass
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            return False
 
 
 # ---------------------------------------------------------------- icon drawing
@@ -173,21 +207,24 @@ def make_icon(st: State, light=None):
     img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     light = light_taskbar() if light is None else light
-    fg = (20, 20, 20, 255) if light else (245, 245, 245, 255)
+    if light:   # darker shades: the dark-taskbar colours are too faint on a light one
+        fg, grey, green, amber, red = (20, 20, 20), (105, 105, 105), (20, 130, 55), (176, 100, 0), (205, 30, 30)
+    else:
+        fg, grey, green, amber, red = (245, 245, 245), (145, 145, 145), (60, 200, 90), (245, 170, 30), (235, 50, 50)
 
     if st.percent is None:
-        text, color = "?", (150, 150, 150, 255)
+        text, color = "?", grey
     else:
         p = st.percent
         text = str(p)
         if not st.online or not st.dongle:
-            color = (140, 140, 140, 255)          # stale: keyboard off / asleep
+            color = grey          # stale: keyboard off / asleep
         elif st.charging:
-            color = (60, 200, 90, 255)
+            color = green
         elif p <= CRITICAL:
-            color = (235, 50, 50, 255)
+            color = red
         elif p <= LOW:
-            color = (245, 170, 30, 255)
+            color = amber
         else:
             color = fg
 
@@ -199,7 +236,7 @@ def make_icon(st: State, light=None):
     d.text(((S - w) / 2 - box[0], (S - h) / 2 - box[1] + y_off), text, font=font, fill=color)
 
     if st.charging and st.percent is not None:   # small charging bar on top
-        d.rounded_rectangle((14, 0, 50, 7), radius=3, fill=(60, 200, 90, 255))
+        d.rounded_rectangle((14, 0, 50, 7), radius=3, fill=green)
     return img
 
 
@@ -241,6 +278,12 @@ def autostart_enabled():
         return False
 
 
+def first_run():
+    """No files from an earlier run. (Going by state.json alone would turn "Start with Windows" back on
+    for someone who had unticked it, if that one file was deleted or damaged.)"""
+    return not os.path.exists(STATE_FILE) and not os.path.exists(HISTORY_FILE)
+
+
 def set_autostart(on):
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
         if on:
@@ -260,6 +303,14 @@ def packet(cmd):
     return p
 
 
+def valid_frame(r):
+    """A complete 0x13 frame with the right checksum. MCHOSE keyboards on this receiver leave the checksum
+    of their single-packet battery reply at 0 (documented by BatteryHub), so that one is accepted too."""
+    if len(r) < 20 or r[0] != 0x13 or (r[4] & 0x0F) > 14:
+        return False
+    return r[19] == sum(r[:19]) & 0xFF or (r[19] == 0 and r[1] & 0x7F == 0x4A and r[2] == 1 and r[3] == 0)
+
+
 class Reader(threading.Thread):
     def __init__(self, st: State, on_change):
         super().__init__(daemon=True)
@@ -269,6 +320,7 @@ class Reader(threading.Thread):
         self.battery_asked = self.last_sent = None
         self.ever_answered = bool(st.history)      # an F75 that answered in earlier runs is never backed off
         self.misses, self.first_miss, self.backoffs = 0, 0.0, 0
+        self.light = light_taskbar()
 
     def request_refresh(self):
         """"Refresh now" in the menu: check the connection and ask for the battery straight away."""
@@ -285,6 +337,7 @@ class Reader(threading.Thread):
     def run(self):
         while not self.stop.is_set():
             dev = None
+            self.check_theme()
             try:
                 dev = self.open()
                 if not dev:
@@ -297,6 +350,7 @@ class Reader(threading.Thread):
                 self.misses, self.backoffs = 0, 0              # a replugged receiver starts over
                 while not self.stop.is_set():
                     self.poll(dev)
+                    self.check_theme()
                     r = dev.read(20, 500)
                     if r:
                         self.handle(r)
@@ -310,6 +364,24 @@ class Reader(threading.Thread):
                     except Exception:
                         pass
 
+    def check_theme(self):
+        """Redraw straight away when Windows switches between a light and a dark taskbar."""
+        light = light_taskbar()
+        if light != self.light:
+            self.light = light
+            self.redraw()
+
+    def redraw(self, kw=None):
+        try:
+            self.on_change(kw)
+        except OSError:
+            pass   # couldn't draw the icon (e.g. disk full): keep reading the battery, draw next time
+
+    @staticmethod
+    def send(dev, cmd):
+        if dev.write(packet(cmd)) <= 0:            # hidapi reports a failed write by returning -1
+            raise OSError(f"HID write failed (cmd 0x{cmd:02X})")   # run() reopens the receiver
+
     def poll(self, dev):
         """The keyboard only pushes its battery when it links up, so ask for it while it's awake."""
         now = time.monotonic()
@@ -317,13 +389,13 @@ class Reader(threading.Thread):
             if now - self.battery_asked >= ANSWER_DEADLINE:
                 self.missed(now)
             elif now - self.last_sent >= RESEND_AFTER:                 # not answered yet: ask again
-                dev.write(packet(0x4A))
+                self.send(dev, 0x4A)
                 self.last_sent = now
         if now >= self.next_online:                                    # answered by the dongle itself
-            dev.write(packet(0x07))
+            self.send(dev, 0x07)
             self.next_online = now + ONLINE_EVERY
         if self.st.online and now >= self.next_battery and not self.battery_asked:
-            dev.write(packet(0x4A))                                    # goes to the keyboard over the radio
+            self.send(dev, 0x4A)                                       # goes to the keyboard over the radio
             self.battery_asked = self.last_sent = now
             self.next_battery = now + BATTERY_EVERY
 
@@ -340,7 +412,7 @@ class Reader(threading.Thread):
         self.next_battery = now + wait
 
     def handle(self, r):
-        if len(r) < 8 or r[0] != 0x13:
+        if not valid_frame(r):
             return
         cmd, n, data = r[1] & 0x7F, r[4] & 0x0F, r[5:5 + (r[4] & 0x0F)]
         if cmd == 0x07 and n >= 1:
@@ -354,19 +426,19 @@ class Reader(threading.Thread):
             if kind == 0x02:
                 self.set_online(data[1] == 1)
             elif kind == 0x05 and n >= 3:
+                # The reading we were waiting for, so don't resend. This doesn't count as an answer
+                # (ever_answered): a keyboard can push its battery and still ignore, or be woken by, requests.
+                self.battery_asked = None
                 self.battery(data[1], data[2])
 
     def battery(self, level, flags):
         """A reading: level 1..100 (0 is not a real reading), flags bit 0x10 = charging cable in."""
         if not 1 <= level <= 100:
             return
-        charging = bool(flags & 0x10)
-        percent = level
-        if charging and level < 100 and self.st.percent is not None:
-            # While charging, the keyboard's level can stay frozen where charging began (seen on an AULA
-            # F84 by BatteryHub), so keep the last on-battery level with the charging mark; show 100 when full.
-            percent = self.st.percent
-        self.update(online=True, percent=percent, charging=charging, updated=datetime.now())
+        # Shown as reported while charging too. The F75's level does move on the cable (98 -> 100 when it was
+        # plugged in), and a keyboard that freezes it (an AULA F84, per BatteryHub) freezes it at the level it
+        # had anyway. Holding on to our own last level instead goes wrong when that level is old.
+        self.update(online=True, percent=level, charging=bool(flags & 0x10), updated=datetime.now())
 
     def set_online(self, online):
         if online and not self.st.online and (self.ever_answered or not self.backoffs):
@@ -382,19 +454,38 @@ class Reader(threading.Thread):
                 self.st.record(kw["percent"], kw["charging"], kw["updated"])
                 self.st.save()
         if changed or "percent" in kw:
-            self.on_change(kw)
+            self.redraw(kw)
 
 
 # ---------------------------------------------------------------- tray app
+def claim_single_instance(name="Local\\" + APP_NAME):
+    """Returns a handle to keep for as long as the app runs, or None if another copy is already running."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    kernel32.CreateMutexW.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p)
+    kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+    ctypes.set_last_error(0)
+    handle = kernel32.CreateMutexW(None, False, name)
+    if ctypes.get_last_error() == 183:             # ERROR_ALREADY_EXISTS
+        kernel32.CloseHandle(handle)
+        return None
+    return handle or True                          # couldn't create one at all: better to run than not
+
+
 def main():
+    instance = claim_single_instance()
+    if not instance:
+        ctypes.windll.user32.MessageBoxW(
+            None, "AULA F75 Battery is already running.\n\nLook for the battery number in the taskbar tray, "
+                  "next to the clock. It may be behind the ^ arrow.", "AULA F75 Battery", 0x40)
+        return
+    first = first_run()                            # check before anything creates the files
     st = State()
-    if not st.autostart_init:                      # turn on "Start with Windows" once, on first run
+    if st.save() and first:                        # only if we can remember that we did it
         try:
             set_autostart(True)
         except OSError:
             pass
-        st.autostart_init = True
-        st.save()
 
     warned = {"low": False, "critical": False}
     icon = pystray.Icon(APP_NAME, make_icon(st), tooltip(st))
@@ -415,7 +506,10 @@ def main():
             warned["low"] = warned["critical"] = False
 
     def toggle_autostart(_icon, _item):
-        set_autostart(not autostart_enabled())
+        try:
+            set_autostart(not autostart_enabled())
+        except OSError:
+            icon.notify("Windows didn't allow changing this setting.", "Start with Windows")
         icon.update_menu()
 
     def quit_app(_icon, _item):
@@ -428,7 +522,10 @@ def main():
 
     def open_history(_icon, _item):
         if os.path.exists(HISTORY_FILE):
-            os.startfile(HISTORY_FILE)
+            try:
+                os.startfile(HISTORY_FILE)
+            except OSError:                        # no app is set to open .csv files
+                subprocess.Popen(["notepad.exe", HISTORY_FILE])
 
     icon.menu = pystray.Menu(
         status_item(0), status_item(1), status_item(2),
